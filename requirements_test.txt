@@ -1,2 +1,3 @@
 pytest-homeassistant-custom-component==0.13.368
 southern-company-api==0.8.1
+habluetooth<10  # shortcut: 10.0 dropped util.recover_adapter, which phcc 0.13.368's fixture mocks; drop when phcc moves
