@@ -28,6 +28,30 @@ STAT_BILLING_GAS = f"{DOMAIN}:nicor_gas_billing_period_gas"
 STAT_BILLING_COST = f"{DOMAIN}:nicor_gas_billing_period_cost"
 
 
+def sum_metadata(
+    statistic_id: str, name: str, unit: str, unit_class: str | None
+) -> StatisticMetaData:
+    """Metadata of a running total, with the keys this Home Assistant version knows."""
+    metadata: dict[str, Any] = {
+        "has_sum": True,
+        "name": name,
+        "source": DOMAIN,
+        "statistic_id": statistic_id,
+        "unit_of_measurement": unit,
+    }
+    # Home Assistant 2026.12 requires mean_type and unit_class; 2024.11 has neither.
+    fields = StatisticMetaData.__annotations__
+    if "mean_type" in fields:
+        from homeassistant.components.recorder.models import StatisticMeanType
+
+        metadata["mean_type"] = StatisticMeanType.NONE
+    else:
+        metadata["has_mean"] = False
+    if "unit_class" in fields:
+        metadata["unit_class"] = unit_class
+    return StatisticMetaData(**metadata)
+
+
 def _safe_float(value: Any, default: float = 0.0) -> float:
     if value is None:
         return default
@@ -104,26 +128,17 @@ def _import_daily_statistics(
 
     async_add_external_statistics(
         hass,
-        StatisticMetaData(
-            has_mean=False,
-            has_sum=True,
-            name="Nicor Gas daily gas",
-            source=DOMAIN,
-            statistic_id=STAT_DAILY_GAS,
-            unit_of_measurement=UnitOfVolume.CENTUM_CUBIC_FEET,
+        sum_metadata(
+            STAT_DAILY_GAS,
+            "Nicor Gas daily gas",
+            UnitOfVolume.CENTUM_CUBIC_FEET,
+            "volume",
         ),
         gas_stats,
     )
     async_add_external_statistics(
         hass,
-        StatisticMetaData(
-            has_mean=False,
-            has_sum=True,
-            name="Nicor Gas daily cost",
-            source=DOMAIN,
-            statistic_id=STAT_DAILY_COST,
-            unit_of_measurement=CURRENCY_DOLLAR,
-        ),
+        sum_metadata(STAT_DAILY_COST, "Nicor Gas daily cost", CURRENCY_DOLLAR, None),
         cost_stats,
     )
 
@@ -153,25 +168,18 @@ def _import_billing_period_statistics(
 
     async_add_external_statistics(
         hass,
-        StatisticMetaData(
-            has_mean=False,
-            has_sum=True,
-            name="Nicor Gas billing period gas",
-            source=DOMAIN,
-            statistic_id=STAT_BILLING_GAS,
-            unit_of_measurement=UnitOfVolume.CENTUM_CUBIC_FEET,
+        sum_metadata(
+            STAT_BILLING_GAS,
+            "Nicor Gas billing period gas",
+            UnitOfVolume.CENTUM_CUBIC_FEET,
+            "volume",
         ),
         gas_stats,
     )
     async_add_external_statistics(
         hass,
-        StatisticMetaData(
-            has_mean=False,
-            has_sum=True,
-            name="Nicor Gas billing period cost",
-            source=DOMAIN,
-            statistic_id=STAT_BILLING_COST,
-            unit_of_measurement=CURRENCY_DOLLAR,
+        sum_metadata(
+            STAT_BILLING_COST, "Nicor Gas billing period cost", CURRENCY_DOLLAR, None
         ),
         cost_stats,
     )

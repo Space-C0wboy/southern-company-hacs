@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from southern_company_api.nicor_parser import NicorGasAPI
 
 from homeassistant.components.recorder import get_instance
-from homeassistant.components.recorder.models import StatisticData, StatisticMetaData
+from homeassistant.components.recorder.models import StatisticData
 from homeassistant.components.recorder.statistics import (
     async_add_external_statistics,
     get_last_statistics,
@@ -34,6 +34,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
+from .statistics import sum_metadata
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -444,43 +445,18 @@ class SouthernCompanyCoordinator(DataUpdateCoordinator):
                         )
                     )
 
-            cost_metadata_kwargs = {
-                "has_mean": False,
-                "has_sum": True,
-                "name": f"Southern Company {account.name} cost",
-                "source": DOMAIN,
-                "statistic_id": cost_statistic_id,
-                "unit_of_measurement": CURRENCY_DOLLAR,
-            }
-            usage_metadata_kwargs = {
-                "has_mean": False,
-                "has_sum": True,
-                "name": f"Southern Company {account.name} usage",
-                "source": DOMAIN,
-                "statistic_id": usage_statistic_id,
-                "unit_of_measurement": UnitOfEnergy.KILO_WATT_HOUR,
-            }
-
-            # Check if mean_type and unit_class are supported for backwards compatibility
-            stat_fields = (
-                set(StatisticMetaData.__annotations__.keys())
-                if hasattr(StatisticMetaData, "__annotations__")
-                else set()
+            cost_metadata = sum_metadata(
+                cost_statistic_id,
+                f"Southern Company {account.name} cost",
+                CURRENCY_DOLLAR,
+                None,
             )
-            if "mean_type" in stat_fields:
-                from homeassistant.components.recorder.models import StatisticMeanType
-
-                cost_metadata_kwargs["mean_type"] = StatisticMeanType.NONE
-                usage_metadata_kwargs["mean_type"] = StatisticMeanType.NONE
-                # Remove deprecated has_mean to prevent warnings when mean_type is present
-                cost_metadata_kwargs.pop("has_mean", None)
-                usage_metadata_kwargs.pop("has_mean", None)
-            if "unit_class" in stat_fields:
-                cost_metadata_kwargs["unit_class"] = None
-                usage_metadata_kwargs["unit_class"] = "energy"
-
-            cost_metadata = StatisticMetaData(**cost_metadata_kwargs)
-            usage_metadata = StatisticMetaData(**usage_metadata_kwargs)
+            usage_metadata = sum_metadata(
+                usage_statistic_id,
+                f"Southern Company {account.name} usage",
+                UnitOfEnergy.KILO_WATT_HOUR,
+                "energy",
+            )
             async_add_external_statistics(self.hass, cost_metadata, cost_statistics)
             async_add_external_statistics(self.hass, usage_metadata, usage_statistics)
 
