@@ -27,16 +27,17 @@ async def test_nicor_import_has_the_required_metadata(hass):
         for d in (1, 2)
     ]
     period = NicorBillingPeriod(datetime(2026, 11, 2), 100.0, "", 2.0, 2.04, 2)
-    # Versions before 2026.12 only warn about a missing key, so check the keys here.
-    with patch.object(
-        statistics,
-        "async_add_external_statistics",
-        wraps=async_add_external_statistics,
-    ) as add:
+    sent = {}
+
+    def add(hass, metadata, rows):
+        # Copy first: versions before 2026.12 fill missing keys into the same dict.
+        sent[metadata["statistic_id"]] = dict(metadata)
+        async_add_external_statistics(hass, metadata, rows)
+
+    with patch.object(statistics, "async_add_external_statistics", add):
         await statistics.async_import_nicor_statistics(
             hass, NicorUsageHistory([period], days, None, None)
         )
-    sent = {c.args[1]["statistic_id"]: c.args[1] for c in add.call_args_list}
     assert {i: (m["mean_type"], m["unit_class"]) for i, m in sent.items()} == {
         statistics.STAT_DAILY_GAS: (StatisticMeanType.NONE, "volume"),
         statistics.STAT_DAILY_COST: (StatisticMeanType.NONE, None),
