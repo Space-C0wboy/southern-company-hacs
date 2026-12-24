@@ -26,6 +26,11 @@ async def _value(value):
     return value
 
 
+def _naive(time):
+    """A time as the naive local one the coordinator asks with."""
+    return time.astimezone().replace(tzinfo=None)
+
+
 class FakeAccount:
     number = "123"
     name = "House"
@@ -55,8 +60,10 @@ class FakeApi:
 
 
 class HourlyAccount(FakeAccount):
+    """Returns only the hours asked for, as the portal does."""
+
     async def get_hourly_data(self, start, end, jwt):
-        return self.days
+        return [h for h in self.days if start <= _naive(h.time) < end]
 
     async def get_daily_data(self, start, end, jwt):
         raise AssertionError("an hourly account must stay hourly")
@@ -181,7 +188,7 @@ async def test_hourly_history_survives_a_long_gap_and_a_missing_cost_series(hass
     assert len(stored) == 30
 
     get_instance(hass).async_clear_statistics([COST_ID])
-    account.days = hours(first + timedelta(days=59))
+    account.days = hours(first + timedelta(days=58))
     await _run(hass, coordinator)
 
     rows = await _rows(hass, USAGE_ID)
@@ -253,11 +260,11 @@ async def test_a_failed_first_hourly_import_is_retried_as_hourly(hass, caplog, e
         for h in range(30, 0, -1)
     ]
 
-    class FlakyAccount(FakeAccount):
+    class FlakyAccount(HourlyAccount):
         async def get_hourly_data(self, start, end, jwt):
             if self.days is None:
                 raise error
-            return self.days
+            return await super().get_hourly_data(start, end, jwt)
 
         async def get_daily_data(self, start, end, jwt):
             return _days()

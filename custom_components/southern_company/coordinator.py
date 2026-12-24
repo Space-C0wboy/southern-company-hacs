@@ -17,6 +17,7 @@ from southern_company_api.exceptions import (
 )
 
 if TYPE_CHECKING:
+    from southern_company_api.account import Account, HourlyEnergyUsage
     from southern_company_api.nicor_parser import NicorGasAPI
 
 from homeassistant.components.recorder import get_instance
@@ -37,6 +38,9 @@ from .const import DOMAIN
 from .statistics import sum_metadata
 
 _LOGGER = logging.getLogger(__name__)
+
+# Updates in a row that may stop at an HTTP error before the import goes on without that data.
+MAX_HTTP_ERROR_RETRIES = 12
 
 
 def series_is_hourly(rows: list[dict]) -> bool:
@@ -109,6 +113,7 @@ class SouthernCompanyCoordinator(DataUpdateCoordinator):
             update_interval=timedelta(minutes=60),
         )
         self._southern_company_connection = southern_company_connection
+        self._http_error_retries: dict[str, int] = {}
 
     @property
     def api(self) -> southern_company_api.SouthernCompanyAPI:
@@ -178,6 +183,41 @@ class SouthernCompanyCoordinator(DataUpdateCoordinator):
         for statistic_id, rows in moved.items():
             async_add_external_statistics(self.hass, metadata[statistic_id][1], rows)
 
+    async def _get_hourly_history(
+        self, account: Account, days: int, jwt: str
+    ) -> list[HourlyEnergyUsage]:
+        """Fetch hourly data window by window, raising on an HTTP error.
+
+        Given a longer range, the library skips a window that got an HTTP error as if
+        it had no data. An error that never clears must not block the account for
+        good, so after MAX_HTTP_ERROR_RETRIES updates such windows are skipped here too.
+        """
+        end = datetime.datetime.now()
+        start = end - timedelta(days=days)
+        retries = self._http_error_retries.get(account.number, 0)
+        data: list[HourlyEnergyUsage] = []
+        while start < end:
+            window_end = min(start + timedelta(days=34), end)
+            try:
+                data.extend(await account.get_hourly_data(start, window_end, jwt))
+            except UsageDataFailure as ex:
+                # The library has one exception for both cases; only the text differs.
+                http_error = str(ex).startswith("Failed to get hourly data")
+                if http_error and retries < MAX_HTTP_ERROR_RETRIES:
+                    self._http_error_retries[account.number] = retries + 1
+                    raise
+                _LOGGER.log(
+                    logging.WARNING if http_error else logging.DEBUG,
+                    "No hourly data from %s to %s for account ending in %s: %s",
+                    start.date(),
+                    window_end.date(),
+                    account.number[-4:],
+                    ex,
+                )
+            start = window_end
+        self._http_error_retries.pop(account.number, None)
+        return data
+
     async def _insert_statistics(self) -> None:
         """Insert Southern Company statistics."""
         if await self._southern_company_connection.jwt is None:
@@ -209,18 +249,7 @@ class SouthernCompanyCoordinator(DataUpdateCoordinator):
                     account.number,
                 )
                 try:
-                    hourly_data = await account.get_hourly_data(
-                        datetime.datetime.now() - timedelta(days=700),
-                        datetime.datetime.now(),
-                        jwt,
-                    )
-                except UsageDataFailure as ex:
-                    _LOGGER.debug(
-                        "No hourly data for account %s: %s. Falling back to daily data.",
-                        account.number,
-                        ex,
-                    )
-                    hourly_data = []
+                    hourly_data = await self._get_hourly_history(account, 700, jwt)
                 except Exception as ex:
                     # Daily rows stored now would keep this account daily for good.
                     _LOGGER.warning(
@@ -371,22 +400,20 @@ class SouthernCompanyCoordinator(DataUpdateCoordinator):
                         account.number,
                         days,
                     )
-                    fetch = (
-                        account.get_hourly_data if is_hourly else account.get_daily_data
-                    )
                     try:
-                        gap_data = await fetch(
-                            datetime.datetime.now() - timedelta(days=days),
-                            datetime.datetime.now(),
-                            jwt,
-                        )
+                        if is_hourly:
+                            hourly_data = await self._get_hourly_history(
+                                account, days, jwt
+                            )
+                        else:
+                            daily_data = await account.get_daily_data(
+                                datetime.datetime.now() - timedelta(days=days),
+                                datetime.datetime.now(),
+                                jwt,
+                            )
                     except Exception as e:
                         _LOGGER.warning("Failed to fetch the gap: %s", e)
                         continue
-                    if is_hourly:
-                        hourly_data = gap_data
-                    else:
-                        daily_data = gap_data
 
             # Each series continues from its own baseline; one with no rows starts at zero.
             _cost_sum = (cost_baseline[0]["sum"] or 0.0) if cost_baseline else 0.0
