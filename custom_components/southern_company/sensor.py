@@ -462,11 +462,11 @@ class SouthernCompanySensor(
     @property
     def native_value(self) -> StateType:
         """Return the state."""
-        if self.coordinator.data is not None:
-            return self.entity_description.value_fn(
-                self.coordinator.data[self._account.number]
-            )
-        return None
+        # An account the portal has no monthly data for is missing from the data.
+        month_data = (self.coordinator.data or {}).get(self._account.number)
+        if month_data is None:
+            return None
+        return self.entity_description.value_fn(month_data)
 
 
 class NicorGasSensor(SensorEntity, CoordinatorEntity[NicorGasCoordinator]):

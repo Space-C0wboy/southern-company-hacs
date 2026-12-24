@@ -34,6 +34,8 @@
 | Higher projected monthly cost   | Upper estimate of monthly bill             |
 | Lower projected monthly cost    | Lower estimate of monthly bill             |
 
+If the utility returns no monthly data for an account, for example a new one, or answers with an error for it, that account's sensors show `unknown` until it does. Other accounts and the energy statistics keep updating.
+
 ### Nicor Gas (LDC 7)
 
 | Sensor                   | Description                                   |

@@ -10,7 +10,11 @@ import logging
 from typing import TYPE_CHECKING
 
 import southern_company_api
-from southern_company_api.exceptions import InvalidLogin, SouthernCompanyException
+from southern_company_api.exceptions import (
+    InvalidLogin,
+    SouthernCompanyException,
+    UsageDataFailure,
+)
 
 if TYPE_CHECKING:
     from southern_company_api.nicor_parser import NicorGasAPI
@@ -127,16 +131,24 @@ class SouthernCompanyCoordinator(DataUpdateCoordinator):
                         )
                         continue
                     _LOGGER.debug("Updating sensor data for %s", account.number)
-                    account_month_data[account.number] = await account.get_month_data(
-                        await self._southern_company_connection.jwt
-                    )
+                    jwt = await self._southern_company_connection.jwt
+                    try:
+                        account_month_data[
+                            account.number
+                        ] = await account.get_month_data(jwt)
+                    except UsageDataFailure as ex:
+                        _LOGGER.warning(
+                            "No monthly data for account ending in %s: %s",
+                            account.number[-4:],
+                            ex,
+                        )
                 # Note: insert statistics can be somewhat slow on first setup.
                 await self._insert_statistics()
                 return account_month_data
         except InvalidLogin as ex:
             raise ConfigEntryAuthFailed(f"Southern Company login refused: {ex}") from ex
         except SouthernCompanyException as ex:
-            raise UpdateFailed("Failed updating jwt token") from ex
+            raise UpdateFailed(f"Failed updating Southern Company data: {ex}") from ex
 
         raise UpdateFailed("No jwt token")
 
@@ -215,11 +227,19 @@ class SouthernCompanyCoordinator(DataUpdateCoordinator):
                         account.number,
                     )
                     is_hourly = False
-                    daily_data = await account.get_daily_data(
-                        datetime.datetime.now() - timedelta(days=700),
-                        datetime.datetime.now(),
-                        jwt,
-                    )
+                    try:
+                        daily_data = await account.get_daily_data(
+                            datetime.datetime.now() - timedelta(days=700),
+                            datetime.datetime.now(),
+                            jwt,
+                        )
+                    except UsageDataFailure as ex:
+                        _LOGGER.warning(
+                            "No daily data for account ending in %s: %s",
+                            account.number[-4:],
+                            ex,
+                        )
+                        continue
                 else:
                     daily_data = []
 
