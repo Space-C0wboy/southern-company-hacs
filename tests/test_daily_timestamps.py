@@ -2,6 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.statistics import statistics_during_period
@@ -10,6 +11,7 @@ import pytest
 from pytest_homeassistant_custom_component.components.recorder.common import (
     async_wait_recording_done,
 )
+from southern_company_api.exceptions import CantReachSouthernCompany, UsageDataFailure
 
 from custom_components.southern_company.coordinator import (
     SouthernCompanyCoordinator,
@@ -33,7 +35,7 @@ class FakeAccount:
         self.days = days
 
     async def get_hourly_data(self, start, end, jwt):
-        raise RuntimeError("daily-only account")
+        raise UsageDataFailure("daily-only account")
 
     async def get_daily_data(self, start, end, jwt):
         return self.days
@@ -241,3 +243,36 @@ async def test_a_missing_series_does_not_restart_the_other(hass, missing, kept):
 
     assert await _rows(hass, kept) == before
     assert len(await _rows(hass, missing)) == len(recent)
+
+
+@pytest.mark.parametrize("error", [TimeoutError(), CantReachSouthernCompany("html")])
+async def test_a_failed_first_hourly_import_is_retried_as_hourly(hass, caplog, error):
+    first = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
+    hours = [
+        SimpleNamespace(time=first - timedelta(hours=h), usage=1.0, cost=1.0)
+        for h in range(30, 0, -1)
+    ]
+
+    class FlakyAccount(FakeAccount):
+        async def get_hourly_data(self, start, end, jwt):
+            if self.days is None:
+                raise error
+            return self.days
+
+        async def get_daily_data(self, start, end, jwt):
+            return _days()
+
+    flaky, other = FlakyAccount(None), FakeAccount(_days())
+    other.number = "456"
+    coordinator = SouthernCompanyCoordinator(hass, FakeApi(flaky))
+    with patch.object(FakeApi, "accounts", property(lambda _: _value([flaky, other]))):
+        await _run(hass, coordinator)
+        # Nothing is stored for it, and the account after it is still imported.
+        assert await _rows(hass, USAGE_ID) == []
+        assert len(await _rows(hass, "southern_company:energy_usage_456")) == 10
+        assert repr(error) in caplog.text
+
+        flaky.days = hours
+        await _run(hass, coordinator)
+
+    assert len(await _rows(hass, USAGE_ID)) == 30

@@ -36,6 +36,8 @@
 
 If the utility returns no monthly data for an account, for example a new one, or answers with an error for it, that account's sensors show `unknown` until it does. Other accounts and the energy statistics keep updating.
 
+The first update imports up to 23 months of hourly energy history. If that import fails, for example on a timeout, the account has no energy statistics yet and the integration tries again at the next hourly update. It uses daily data only when the import returns no hourly data.
+
 ### Nicor Gas (LDC 7)
 
 | Sensor                   | Description                                   |

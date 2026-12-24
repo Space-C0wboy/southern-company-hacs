@@ -213,13 +213,22 @@ class SouthernCompanyCoordinator(DataUpdateCoordinator):
                         datetime.datetime.now(),
                         jwt,
                     )
-                except Exception as e:
+                except UsageDataFailure as ex:
                     _LOGGER.debug(
-                        "Failed to get hourly data for account %s: %s. Falling back to daily data.",
+                        "No hourly data for account %s: %s. Falling back to daily data.",
                         account.number,
-                        e,
+                        ex,
                     )
                     hourly_data = []
+                except Exception as ex:
+                    # Daily rows stored now would keep this account daily for good.
+                    _LOGGER.warning(
+                        "First hourly import failed for account ending in %s: %r. "
+                        "Trying again at the next update",
+                        account.number[-4:],
+                        ex,
+                    )
+                    continue
 
                 if not hourly_data:
                     _LOGGER.info(
