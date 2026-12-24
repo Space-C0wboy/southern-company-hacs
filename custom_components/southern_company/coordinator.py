@@ -177,6 +177,13 @@ class SouthernCompanyCoordinator(DataUpdateCoordinator):
             last_stats = await get_instance(self.hass).async_add_executor_job(
                 get_last_statistics, self.hass, 35, usage_statistic_id, True, set()
             )
+            # Where each stored series ends, however long ago.
+            last_rows = {}
+            for statistic_id in (cost_statistic_id, usage_statistic_id):
+                last_row = await get_instance(self.hass).async_add_executor_job(
+                    get_last_statistics, self.hass, 1, statistic_id, True, {"sum"}
+                )
+                last_rows[statistic_id] = last_row.get(statistic_id, [])
             is_hourly = True
             jwt = await self._southern_company_connection.jwt
             if not last_stats:
@@ -213,9 +220,8 @@ class SouthernCompanyCoordinator(DataUpdateCoordinator):
                 else:
                     daily_data = []
 
-                _cost_sum = 0.0
-                _usage_sum = 0.0
-                last_stats_time = None
+                cost_baseline = last_rows[cost_statistic_id]
+                usage_baseline = []
             else:
                 # Ongoing update: detect established series granularity to prevent mixing hourly and daily rows
                 is_hourly = series_is_hourly(last_stats[usage_statistic_id])
@@ -313,59 +319,47 @@ class SouthernCompanyCoordinator(DataUpdateCoordinator):
                     {"sum"},
                 )
 
-                # Validate BOTH baselines to prevent restarting cumulative usage or cost at zero
-                has_cost_baseline = cost_statistic_id in cost_stat and bool(
-                    cost_stat[cost_statistic_id]
-                )
-                has_usage_baseline = usage_statistic_id in usage_stat and bool(
-                    usage_stat[usage_statistic_id]
-                )
-
-                if not has_cost_baseline or not has_usage_baseline:
+                cost_baseline = cost_stat.get(cost_statistic_id)
+                usage_baseline = usage_stat.get(usage_statistic_id)
+                if not cost_baseline or not usage_baseline:
+                    # Continue from the last stored row, so a sum never restarts at
+                    # zero while older rows keep their totals.
+                    cost_baseline = cost_baseline or last_rows[cost_statistic_id]
+                    usage_baseline = usage_baseline or last_rows[usage_statistic_id]
+                    days = 700
+                    if cost_baseline and usage_baseline:
+                        gap = dt_util.utcnow() - dt_util.utc_from_timestamp(
+                            min(cost_baseline[0]["start"], usage_baseline[0]["start"])
+                        )
+                        days = min(days, gap.days + 2)
                     _LOGGER.warning(
-                        "Missing baseline statistics for account %s. Rebuilding history...",
+                        "No recent statistics to continue from for account %s. "
+                        "Fetching %s days to fill the gap",
                         account.number,
+                        days,
                     )
+                    fetch = (
+                        account.get_hourly_data if is_hourly else account.get_daily_data
+                    )
+                    try:
+                        gap_data = await fetch(
+                            datetime.datetime.now() - timedelta(days=days),
+                            datetime.datetime.now(),
+                            jwt,
+                        )
+                    except Exception as e:
+                        _LOGGER.warning("Failed to fetch the gap: %s", e)
+                        continue
                     if is_hourly:
-                        try:
-                            hourly_data = await account.get_hourly_data(
-                                datetime.datetime.now() - timedelta(days=700),
-                                datetime.datetime.now(),
-                                jwt,
-                            )
-                        except Exception as e:
-                            _LOGGER.warning("Failed hourly rebuild: %s", e)
-                            continue
-                        if not hourly_data:
-                            continue
+                        hourly_data = gap_data
                     else:
-                        try:
-                            daily_data = await account.get_daily_data(
-                                datetime.datetime.now() - timedelta(days=700),
-                                datetime.datetime.now(),
-                                jwt,
-                            )
-                        except Exception as e:
-                            _LOGGER.warning("Failed daily rebuild: %s", e)
-                            continue
-                        if not daily_data:
-                            continue
+                        daily_data = gap_data
 
-                    _cost_sum = 0.0
-                    _usage_sum = 0.0
-                    last_stats_time = None
-                else:
-                    _cost_sum = cost_stat[cost_statistic_id][0]["sum"] or 0.0
-                    _usage_sum = usage_stat[usage_statistic_id][0]["sum"] or 0.0
-                    _raw_last_stats_start = max(
-                        cost_stat[cost_statistic_id][0]["start"],
-                        usage_stat[usage_statistic_id][0]["start"],
-                    )
-                    last_stats_time = (
-                        _raw_last_stats_start.timestamp()
-                        if isinstance(_raw_last_stats_start, datetime.datetime)
-                        else float(_raw_last_stats_start)
-                    )
+            # Each series continues from its own baseline; one with no rows starts at zero.
+            _cost_sum = (cost_baseline[0]["sum"] or 0.0) if cost_baseline else 0.0
+            _usage_sum = (usage_baseline[0]["sum"] or 0.0) if usage_baseline else 0.0
+            cost_from = cost_baseline[0]["start"] if cost_baseline else None
+            usage_from = usage_baseline[0]["start"] if usage_baseline else None
 
             data_points = hourly_data if is_hourly else daily_data
             if not data_points:
@@ -399,28 +393,24 @@ class SouthernCompanyCoordinator(DataUpdateCoordinator):
                 else:
                     from_time = daily_start(from_time)
 
-                if (
-                    last_stats_time is not None
-                    and from_time.timestamp() <= last_stats_time
-                ):
-                    continue
-                _cost_sum += data.cost
-                _usage_sum += data.usage
-
-                cost_statistics.append(
-                    StatisticData(
-                        start=from_time,
-                        state=data.cost,
-                        sum=_cost_sum,
+                if cost_from is None or from_time.timestamp() > cost_from:
+                    _cost_sum += data.cost
+                    cost_statistics.append(
+                        StatisticData(
+                            start=from_time,
+                            state=data.cost,
+                            sum=_cost_sum,
+                        )
                     )
-                )
-                usage_statistics.append(
-                    StatisticData(
-                        start=from_time,
-                        state=data.usage,
-                        sum=_usage_sum,
+                if usage_from is None or from_time.timestamp() > usage_from:
+                    _usage_sum += data.usage
+                    usage_statistics.append(
+                        StatisticData(
+                            start=from_time,
+                            state=data.usage,
+                            sum=_usage_sum,
+                        )
                     )
-                )
 
             cost_metadata_kwargs = {
                 "has_mean": False,

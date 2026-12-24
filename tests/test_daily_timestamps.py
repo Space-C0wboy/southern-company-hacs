@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.statistics import statistics_during_period
 from homeassistant.util import dt as dt_util
+import pytest
 from pytest_homeassistant_custom_component.components.recorder.common import (
     async_wait_recording_done,
 )
@@ -57,6 +58,13 @@ class HourlyAccount(FakeAccount):
 
     async def get_daily_data(self, start, end, jwt):
         raise AssertionError("an hourly account must stay hourly")
+
+
+class WindowedAccount(FakeAccount):
+    """Returns only the days asked for, as the portal does."""
+
+    async def get_daily_data(self, start, end, jwt):
+        return [d for d in self.days if start <= d.date <= end]
 
 
 def _days(n=10, ago=0):
@@ -195,3 +203,41 @@ async def test_moving_daily_rows_keeps_an_older_hourly_stretch(hass):
         starts[4] + five_hours,
     ]
     assert [r["sum"] for r in moved] == [r["sum"] for r in rows]
+
+
+@pytest.mark.parametrize("ago", [60, 800])
+async def test_sums_continue_after_a_long_gap(hass, ago):
+    await hass.config.async_set_time_zone("America/Chicago")
+    account = FakeAccount(_days(ago=ago))
+    await _run(hass, SouthernCompanyCoordinator(hass, FakeApi(account)))
+    stored = {i: await _rows(hass, i) for i in (USAGE_ID, COST_ID)}
+
+    account = WindowedAccount(_days(n=ago + 10))
+    coordinator = SouthernCompanyCoordinator(hass, FakeApi(account))
+    for _ in range(2):  # the catch-up, then an ordinary update
+        await _run(hass, coordinator)
+        for statistic_id, before in stored.items():
+            rows = await _rows(hass, statistic_id)
+            assert rows[:10] == before
+            # Every day the portal still has (under 700 back) is filled in.
+            assert len(rows) - 10 == min(ago, 699)
+            total = before[-1]["sum"]
+            for row in rows[10:]:
+                total += row["state"]
+                assert row["sum"] == pytest.approx(total)
+
+
+@pytest.mark.parametrize("missing, kept", [(COST_ID, USAGE_ID), (USAGE_ID, COST_ID)])
+async def test_a_missing_series_does_not_restart_the_other(hass, missing, kept):
+    await hass.config.async_set_time_zone("America/Chicago")
+    old, recent = _days(ago=800), _days()
+    account = WindowedAccount(old + recent)
+    coordinator = SouthernCompanyCoordinator(hass, FakeApi(FakeAccount(old + recent)))
+    await _run(hass, coordinator)
+    before = await _rows(hass, kept)
+    get_instance(hass).async_clear_statistics([missing])
+
+    await _run(hass, SouthernCompanyCoordinator(hass, FakeApi(account)))
+
+    assert await _rows(hass, kept) == before
+    assert len(await _rows(hass, missing)) == len(recent)
