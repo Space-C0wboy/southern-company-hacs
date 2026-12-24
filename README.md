@@ -93,6 +93,8 @@ Configuration is done in the UI.
 
 To change the username or password later, open the integration and choose **Reconfigure** — no need to delete and re-add it.
 
+If the utility refuses the login during an update, for example after a password change, Home Assistant asks you to sign in again and the hourly updates stop until you do. If your password has not changed, reload the integration to try the saved one again.
+
 ### Running the tests
 
 The config-flow tests run in Docker (Home Assistant's test harness needs Python 3.14):

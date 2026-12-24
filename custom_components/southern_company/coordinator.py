@@ -10,7 +10,7 @@ import logging
 from typing import TYPE_CHECKING
 
 import southern_company_api
-from southern_company_api.exceptions import SouthernCompanyException
+from southern_company_api.exceptions import InvalidLogin, SouthernCompanyException
 
 if TYPE_CHECKING:
     from southern_company_api.nicor_parser import NicorGasAPI
@@ -25,6 +25,7 @@ from homeassistant.components.recorder.statistics import (
 )
 from homeassistant.const import CURRENCY_DOLLAR, UnitOfEnergy
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -132,6 +133,8 @@ class SouthernCompanyCoordinator(DataUpdateCoordinator):
                 # Note: insert statistics can be somewhat slow on first setup.
                 await self._insert_statistics()
                 return account_month_data
+        except InvalidLogin as ex:
+            raise ConfigEntryAuthFailed(f"Southern Company login refused: {ex}") from ex
         except SouthernCompanyException as ex:
             raise UpdateFailed("Failed updating jwt token") from ex
 
@@ -481,6 +484,8 @@ class NicorGasCoordinator(DataUpdateCoordinator):
             await self._api.connect()
             await asyncio.sleep(10)
             return await self._api.get_usage_history()
+        except InvalidLogin as ex:
+            raise ConfigEntryAuthFailed(f"Nicor Gas login refused: {ex}") from ex
         except Exception as ex:
             _LOGGER.exception("Unexpected error fetching Nicor Gas usage history")
             raise UpdateFailed(f"Failed to get Nicor Gas usage history: {ex}") from ex
