@@ -1,4 +1,4 @@
-"""Daily rows are stamped at local midnight, and old UTC-midnight rows are rebuilt (issue #146)."""
+"""Daily rows are stamped at local midnight, and misaligned rows are moved there (issue #146)."""
 
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -10,7 +10,10 @@ from pytest_homeassistant_custom_component.components.recorder.common import (
     async_wait_recording_done,
 )
 
-from custom_components.southern_company.coordinator import SouthernCompanyCoordinator
+from custom_components.southern_company.coordinator import (
+    SouthernCompanyCoordinator,
+    rows_at_local_midnight,
+)
 
 USAGE_ID = "southern_company:energy_usage_123"
 COST_ID = "southern_company:energy_cost_123"
@@ -48,8 +51,17 @@ class FakeApi:
         return _value([self.account])
 
 
-def _days(n=10):
+class HourlyAccount(FakeAccount):
+    async def get_hourly_data(self, start, end, jwt):
+        return self.days
+
+    async def get_daily_data(self, start, end, jwt):
+        raise AssertionError("an hourly account must stay hourly")
+
+
+def _days(n=10, ago=0):
     today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    today -= timedelta(days=ago)
     # Naive labels, as southern_company_api returns them.
     return [
         SimpleNamespace(date=today - timedelta(days=n - i), usage=10.0 + i, cost=1.0)
@@ -63,7 +75,7 @@ async def _run(hass, coordinator):
 
 
 async def _rows(hass, statistic_id):
-    start = dt_util.utcnow() - timedelta(days=60)
+    start = dt_util.utcnow() - timedelta(days=1000)
     stats = await get_instance(hass).async_add_executor_job(
         statistics_during_period,
         hass,
@@ -91,7 +103,7 @@ async def test_first_import_is_at_local_midnight(hass):
     assert _local_hours(rows) == {0}
 
 
-async def test_utc_midnight_history_is_rebuilt_without_double_counting(hass):
+async def test_utc_midnight_history_is_moved_without_double_counting(hass):
     days = _days()
     coordinator = SouthernCompanyCoordinator(hass, FakeApi(FakeAccount(days)))
 
@@ -119,3 +131,67 @@ async def test_utc_midnight_history_is_rebuilt_without_double_counting(hass):
     # A later update leaves an aligned series alone.
     await _run(hass, coordinator)
     assert await _rows(hass, USAGE_ID) == rows
+
+
+async def test_time_zone_change_keeps_rows_the_portal_no_longer_returns(hass):
+    old, recent = _days(ago=800), _days()
+    account = FakeAccount(old + recent)
+    coordinator = SouthernCompanyCoordinator(hass, FakeApi(account))
+    await hass.config.async_set_time_zone("America/New_York")
+    await _run(hass, coordinator)
+    before = {i: await _rows(hass, i) for i in (USAGE_ID, COST_ID)}
+
+    await hass.config.async_set_time_zone("America/Chicago")
+    account.days = recent
+    for _ in range(2):  # the move, then an ordinary update
+        await _run(hass, coordinator)
+        for statistic_id, rows in before.items():
+            after = await _rows(hass, statistic_id)
+            assert _local_hours(after) == {0}
+            assert [(r["state"], r["sum"]) for r in after] == [
+                (r["state"], r["sum"]) for r in rows
+            ]
+
+
+async def test_hourly_history_survives_a_long_gap_and_a_missing_cost_series(hass):
+    await hass.config.async_set_time_zone("America/Chicago")
+    first = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
+    first -= timedelta(days=60)
+
+    def hours(start):
+        return [
+            SimpleNamespace(time=start + timedelta(hours=h), usage=1.0, cost=1.0)
+            for h in range(30)
+        ]
+
+    account = HourlyAccount(hours(first))
+    coordinator = SouthernCompanyCoordinator(hass, FakeApi(account))
+    await _run(hass, coordinator)
+    stored = await _rows(hass, USAGE_ID)
+    assert len(stored) == 30
+
+    get_instance(hass).async_clear_statistics([COST_ID])
+    account.days = hours(first + timedelta(days=59))
+    await _run(hass, coordinator)
+
+    rows = await _rows(hass, USAGE_ID)
+    assert rows[:30] == stored
+    assert len(rows) == 60
+
+
+async def test_moving_daily_rows_keeps_an_older_hourly_stretch(hass):
+    await hass.config.async_set_time_zone("America/Chicago")
+    midnight = datetime(2026, 6, 10, tzinfo=UTC).timestamp()
+    starts = [midnight - 3600 * h for h in (50, 49, 48)] + [midnight, midnight + 86400]
+    rows = [{"start": s, "state": 1.0, "sum": float(i)} for i, s in enumerate(starts)]
+
+    moved = rows_at_local_midnight(rows)
+
+    # 00:00 UTC is 19:00 the evening before in Chicago; both daily rows move to 05:00 UTC.
+    five_hours = 5 * 3600
+    assert [r["start"].timestamp() for r in moved] == [
+        *starts[:3],
+        starts[3] + five_hours,
+        starts[4] + five_hours,
+    ]
+    assert [r["sum"] for r in moved] == [r["sum"] for r in rows]

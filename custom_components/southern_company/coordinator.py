@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 from datetime import timedelta
+from functools import partial
 import logging
 from typing import TYPE_CHECKING
 
@@ -19,6 +20,7 @@ from homeassistant.components.recorder.models import StatisticData, StatisticMet
 from homeassistant.components.recorder.statistics import (
     async_add_external_statistics,
     get_last_statistics,
+    get_metadata,
     statistics_during_period,
 )
 from homeassistant.const import CURRENCY_DOLLAR, UnitOfEnergy
@@ -60,6 +62,29 @@ def starts_at_local_midnight(start: datetime.datetime | float) -> bool:
     ts = start.timestamp() if isinstance(start, datetime.datetime) else float(start)
     local = dt_util.as_local(dt_util.utc_from_timestamp(ts))
     return local.hour == 0 and local.minute == 0
+
+
+def rows_at_local_midnight(rows: list[dict]) -> list[StatisticData]:
+    """Move stored daily rows to local midnight of their day, keeping their values."""
+    by_day: dict[datetime.date, list[dict]] = {}
+    for row in rows:
+        # Midnight in another zone is under 12 hours from the local one: take the nearest.
+        nearest = dt_util.as_local(dt_util.utc_from_timestamp(row["start"] + 12 * 3600))
+        by_day.setdefault(nearest.date(), []).append(row)
+
+    moved = []
+    for day, day_rows in by_day.items():
+        if len(day_rows) > 1 and day_rows[-1] is not rows[-1]:
+            # Several rows in a day are an older hourly stretch: keep that detail.
+            starts = [dt_util.utc_from_timestamp(row["start"]) for row in day_rows]
+        else:
+            day_rows = day_rows[-1:]
+            starts = [dt_util.start_of_local_day(day)]
+        moved.extend(
+            StatisticData(start=start, state=row["state"], sum=row["sum"])
+            for start, row in zip(starts, day_rows)
+        )
+    return moved
 
 
 class SouthernCompanyCoordinator(DataUpdateCoordinator):
@@ -112,6 +137,31 @@ class SouthernCompanyCoordinator(DataUpdateCoordinator):
 
         raise UpdateFailed("No jwt token")
 
+    async def _realign_daily_statistics(self, statistic_ids: set[str]) -> None:
+        """Rewrite stored daily series at local midnight without losing any row."""
+        instance = get_instance(self.hass)
+        metadata = await instance.async_add_executor_job(
+            partial(get_metadata, self.hass, statistic_ids=statistic_ids)
+        )
+        stored = await instance.async_add_executor_job(
+            statistics_during_period,
+            self.hass,
+            dt_util.utc_from_timestamp(0),
+            None,
+            statistic_ids,
+            "hour",
+            None,
+            {"state", "sum"},
+        )
+        moved = {
+            statistic_id: rows_at_local_midnight(rows)
+            for statistic_id, rows in stored.items()
+        }
+        # Everything to write back is in hand, so the old rows can go.
+        instance.async_clear_statistics(list(moved))
+        for statistic_id, rows in moved.items():
+            async_add_external_statistics(self.hass, metadata[statistic_id][1], rows)
+
     async def _insert_statistics(self) -> None:
         """Insert Southern Company statistics."""
         if await self._southern_company_connection.jwt is None:
@@ -123,8 +173,9 @@ class SouthernCompanyCoordinator(DataUpdateCoordinator):
             cost_statistic_id = f"{DOMAIN}:energy_cost_{account.number}"
             usage_statistic_id = f"{DOMAIN}:energy_usage_{account.number}"
 
+            # Several rows, whatever their age: their spacing tells hourly from daily.
             last_stats = await get_instance(self.hass).async_add_executor_job(
-                get_last_statistics, self.hass, 1, usage_statistic_id, True, set()
+                get_last_statistics, self.hass, 35, usage_statistic_id, True, set()
             )
             is_hourly = True
             jwt = await self._southern_company_connection.jwt
@@ -167,18 +218,23 @@ class SouthernCompanyCoordinator(DataUpdateCoordinator):
                 last_stats_time = None
             else:
                 # Ongoing update: detect established series granularity to prevent mixing hourly and daily rows
-                sample_start = datetime.datetime.now() - timedelta(days=35)
-                check_stat = await get_instance(self.hass).async_add_executor_job(
-                    statistics_during_period,
-                    self.hass,
-                    sample_start,
-                    None,
-                    [cost_statistic_id],
-                    "hour",
-                    None,
-                    {"sum"},
-                )
-                is_hourly = series_is_hourly(check_stat.get(cost_statistic_id) or [])
+                is_hourly = series_is_hourly(last_stats[usage_statistic_id])
+
+                if not is_hourly and not starts_at_local_midnight(
+                    last_stats[usage_statistic_id][0]["start"]
+                ):
+                    # New rows would land beside the old ones and count a day twice.
+                    _LOGGER.warning(
+                        "Daily statistics for account %s are not at local midnight. "
+                        "Moving them; new data follows at the next update",
+                        account.number,
+                    )
+                    await self._realign_daily_statistics(
+                        {cost_statistic_id, usage_statistic_id}
+                    )
+                    # The recorder writes from a queue that waits for Home Assistant to
+                    # start, so the moved rows can't be read back in this update.
+                    continue
 
                 if is_hourly:
                     try:
@@ -265,25 +321,11 @@ class SouthernCompanyCoordinator(DataUpdateCoordinator):
                     usage_stat[usage_statistic_id]
                 )
 
-                realign = not is_hourly and not starts_at_local_midnight(
-                    last_stats[usage_statistic_id][0]["start"]
-                )
-                if realign:
-                    # New rows would land beside the old ones and count a day twice.
-                    _LOGGER.warning(
-                        "Daily statistics for account %s are not at local midnight. "
-                        "Clearing and rebuilding history...",
-                        account.number,
-                    )
-                    get_instance(self.hass).async_clear_statistics(
-                        [cost_statistic_id, usage_statistic_id]
-                    )
-                elif not has_cost_baseline or not has_usage_baseline:
+                if not has_cost_baseline or not has_usage_baseline:
                     _LOGGER.warning(
                         "Missing baseline statistics for account %s. Rebuilding history...",
                         account.number,
                     )
-                if realign or not has_cost_baseline or not has_usage_baseline:
                     if is_hourly:
                         try:
                             hourly_data = await account.get_hourly_data(
