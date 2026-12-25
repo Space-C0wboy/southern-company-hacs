@@ -36,6 +36,8 @@
 
 If the utility returns no monthly data for an account, for example a new one, or answers with an error for it, that account's sensors show `unknown` until it does. Other accounts and the energy statistics keep updating.
 
+An account for which the utility reports no service point gets no sensors and no energy statistics. Sensors an earlier version created for it show as unavailable, and you can delete them in Home Assistant.
+
 The first update imports up to 23 months of hourly energy history. If that import fails, for example on a timeout or an HTTP error from the utility, the account has no energy statistics yet and the integration tries again at the next hourly update. It uses daily data only when the import returns no hourly data. If the utility still answers with an HTTP error after 12 updates (about half a day, counted again after a restart), the integration logs a warning and imports without the part that fails: that leaves a gap in the hourly history, or daily data if no hourly data came back at all. Filling a long gap in existing hourly statistics works the same way.
 
 ### Nicor Gas (LDC 7)

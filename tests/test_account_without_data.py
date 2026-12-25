@@ -32,14 +32,19 @@ class EmptyAccount(MonthAccount):
         raise UsageDataFailure("no reads yet")
 
 
-class TwoAccountApi(FakeApi):
+class UnmeteredAccount(MonthAccount):
+    number = "555"
+    service_point_number = ""
+
+
+class ThreeAccountApi(FakeApi):
     async def authenticate(self):
         return True
 
     @property
     def accounts(self):
         # The empty account comes first, so anything it raises would stop the other.
-        return _value([EmptyAccount([]), self.account])
+        return _value([EmptyAccount([]), UnmeteredAccount([]), self.account])
 
 
 async def _setup(hass, account):
@@ -50,7 +55,7 @@ async def _setup(hass, account):
     entry.add_to_hass(hass)
     with patch(
         "custom_components.southern_company.SouthernCompanyAPI",
-        return_value=TwoAccountApi(account),
+        return_value=ThreeAccountApi(account),
     ):
         await hass.config_entries.async_setup(entry.entry_id)
         await hass.async_block_till_done()
@@ -77,6 +82,10 @@ async def test_other_accounts_and_statistics_continue(hass, month_error, state):
     assert entry.state is ConfigEntryState.LOADED
     assert _cost_state(hass, "123") == state
     assert _cost_state(hass, "999") == "unknown"
+    # An account without a service point never gets data, so it gets no sensors.
+    assert not any(
+        e.unique_id.startswith("555_") for e in er.async_get(hass).entities.values()
+    )
     assert len(await _rows(hass, USAGE_ID)) == 10
 
 
