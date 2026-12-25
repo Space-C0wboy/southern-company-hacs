@@ -53,7 +53,7 @@ Known limit: the API library reads every hourly time as UTC-5. If the utility re
 | Daily cost               | Cost for the most recent day                  |
 | Next meter read date     | Date of the next scheduled meter read         |
 
-The Nicor Gas statistics keep days that the utility no longer lists, and their totals carry on from them. Each day starts at local midnight. Rows that an earlier version stored at midnight UTC are moved at the next update, and the totals are added up again.
+The Nicor Gas statistics keep days that the utility no longer lists, and their totals carry on from them. Each day starts at local midnight. Rows that an earlier version stored at midnight UTC are moved at the next update, and the totals are added up again. A billing period keeps its stored cost once the utility no longer lists all of its days.
 
 ## Installation
 

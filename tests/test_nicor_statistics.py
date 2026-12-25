@@ -96,3 +96,31 @@ async def test_nicor_sums_continue_when_old_days_leave_the_portal(hass):
         (dt_util.start_of_local_day(datetime(2026, 11, d)).timestamp(), 2.5 * d)
         for d in (1, 2, 3, 4)
     ]
+
+
+async def test_nicor_billing_cost_is_kept_when_daily_rows_leave_the_portal(hass):
+    days = [
+        NicorDailyUsage(datetime(2026, 11, d), 1.02, 1.0, None, "", False, "", None, "")
+        for d in range(1, 31)
+    ]
+    periods = [
+        NicorBillingPeriod(datetime(2026, 11, end), 100.0, "", 1.0, 1.02, 10)
+        for end in (10, 20, 30)
+    ]
+
+    for listed in (days, days[15:], []):
+        await statistics.async_import_nicor_statistics(
+            hass, NicorUsageHistory(periods, listed, None, None)
+        )
+        await async_wait_recording_done(hass)
+        stored = await get_instance(hass).async_add_executor_job(
+            statistics_during_period,
+            hass,
+            datetime(2026, 10, 1, tzinfo=UTC),
+            None,
+            {statistics.STAT_BILLING_COST},
+            "hour",
+            None,
+            {"sum"},
+        )
+        assert [r["sum"] for r in stored[statistics.STAT_BILLING_COST]] == [10, 20, 30]

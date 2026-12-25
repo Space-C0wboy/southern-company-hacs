@@ -69,13 +69,17 @@ def _safe_float(value: Any, default: float = 0.0) -> float:
         return default
 
 
+def _billing_period_start(period: NicorBillingPeriod) -> date:
+    return (period.date - timedelta(days=period.days_used - 1)).date()
+
+
 def _cost_for_billing_period(
     period: NicorBillingPeriod,
     daily_usage: list[NicorDailyUsage],
 ) -> float:
     """Sum daily costs whose date falls within the billing period's date range."""
     period_end = period.date.date()
-    period_start = (period.date - timedelta(days=period.days_used - 1)).date()
+    period_start = _billing_period_start(period)
     return sum(
         _safe_float(day.cost)
         for day in daily_usage
@@ -108,12 +112,16 @@ async def async_import_nicor_statistics(
 
 
 async def _async_add_running_total(
-    hass: HomeAssistant, metadata: StatisticMetaData, days: dict[date, float]
+    hass: HomeAssistant,
+    metadata: StatisticMetaData,
+    days: dict[date, float],
+    partial_days: set[date] | None = None,
 ) -> None:
     """Merge the fetched days into the stored series and add it up again.
 
     The portal only lists recent days, so a sum over the fetched days alone would
-    restart at zero while older rows keep their totals.
+    restart at zero while older rows keep their totals. A stored value wins over
+    a fetched one for `partial_days`, which were worked out from incomplete data.
     """
     statistic_id = metadata["statistic_id"]
     instance = get_instance(hass)
@@ -138,7 +146,12 @@ async def _async_add_running_total(
         states[day] = row["state"] or 0.0
         if row["start"] != dt_util.start_of_local_day(day).timestamp():
             misaligned = True
-    states.update(days)
+    partial_days = partial_days or set()
+    states.update(
+        (day, value)
+        for day, value in days.items()
+        if day not in partial_days or day not in states
+    )
 
     total = 0.0
     rows: list[StatisticData] = []
@@ -195,6 +208,8 @@ async def _import_billing_period_statistics(
         ),
         {period.date.date(): _safe_float(period.ccfs) for period in billing},
     )
+    # A period that began before the oldest listed day can only be partly added up.
+    oldest = min((day.date.date() for day in daily_usage), default=date.max)
     await _async_add_running_total(
         hass,
         sum_metadata(
@@ -204,4 +219,5 @@ async def _import_billing_period_statistics(
             period.date.date(): _cost_for_billing_period(period, daily_usage)
             for period in billing
         },
+        {p.date.date() for p in billing if _billing_period_start(p) < oldest},
     )
