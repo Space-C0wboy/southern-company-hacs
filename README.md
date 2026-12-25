@@ -36,7 +36,11 @@
 
 If the utility returns no monthly data for an account, for example a new one, or answers with an error for it, that account's sensors show `unknown` until it does. Other accounts and the energy statistics keep updating.
 
+An account for which the utility reports no service point gets no sensors and no energy statistics. Sensors an earlier version created for it show as unavailable, and you can delete them in Home Assistant.
+
 The first update imports up to 23 months of hourly energy history. If that import fails, for example on a timeout or an HTTP error from the utility, the account has no energy statistics yet and the integration tries again at the next hourly update. It uses daily data only when the import returns no hourly data. If the utility still answers with an HTTP error after 12 updates (about half a day, counted again after a restart), the integration logs a warning and imports without the part that fails: that leaves a gap in the hourly history, or daily data if no hourly data came back at all. Filling a long gap in existing hourly statistics works the same way.
+
+Known limit: the API library reads every hourly time as UTC-5. If the utility reports local time, which has not been confirmed for every company, hourly statistics are one hour early in winter for Alabama and Mississippi Power and one hour late in summer for Georgia Power. Daily statistics are not affected.
 
 ### Nicor Gas (LDC 7)
 
@@ -48,6 +52,8 @@ The first update imports up to 23 months of hourly energy history. If that impor
 | Daily gas (CCF)          | Gas used on the most recent day (CCF)         |
 | Daily cost               | Cost for the most recent day                  |
 | Next meter read date     | Date of the next scheduled meter read         |
+
+The Nicor Gas statistics keep days that the utility no longer lists, and their totals carry on from them. Each day starts at local midnight. Rows that an earlier version stored at midnight UTC are moved at the next update, and the totals are added up again. A billing period keeps its stored cost once the utility no longer lists all of its days.
 
 ## Installation
 

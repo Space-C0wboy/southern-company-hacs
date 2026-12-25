@@ -420,6 +420,9 @@ async def async_setup_entry(
     southern_company_connection = southern_company_coordinator.api
     entities: list[SouthernCompanySensor] = []
     for account in await southern_company_connection.accounts:
+        # The coordinator skips these accounts, so they never get data.
+        if not account.service_point_number:
+            continue
         device = DeviceInfo(
             identifiers={(DOMAIN, account.number)},
             name=f"Account {account.number}",

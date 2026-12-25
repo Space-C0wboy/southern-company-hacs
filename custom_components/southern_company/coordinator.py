@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING
 import southern_company_api
 from southern_company_api.exceptions import (
     InvalidLogin,
+    NoJwtTokenFound,
+    NoScTokenFound,
     SouthernCompanyException,
     UsageDataFailure,
 )
@@ -153,6 +155,11 @@ class SouthernCompanyCoordinator(DataUpdateCoordinator):
                 return account_month_data
         except InvalidLogin as ex:
             raise ConfigEntryAuthFailed(f"Southern Company login refused: {ex}") from ex
+        except (NoJwtTokenFound, NoScTokenFound) as ex:
+            # The library puts session tokens in these messages: log neither text nor chain.
+            raise UpdateFailed(
+                f"Failed updating Southern Company data: {type(ex).__name__}"
+            ) from None
         except SouthernCompanyException as ex:
             raise UpdateFailed(f"Failed updating Southern Company data: {ex}") from ex
 
