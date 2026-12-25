@@ -51,6 +51,8 @@ The first update imports up to 23 months of hourly energy history. If that impor
 | Daily cost               | Cost for the most recent day                  |
 | Next meter read date     | Date of the next scheduled meter read         |
 
+The Nicor Gas statistics keep days that the utility no longer lists, and their totals carry on from them. Each day starts at local midnight. Rows that an earlier version stored at midnight UTC are moved at the next update, and the totals are added up again.
+
 ## Installation
 
 ### HACS
