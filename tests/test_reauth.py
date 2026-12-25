@@ -13,6 +13,8 @@ from southern_company_api.exceptions import (
     CantReachSouthernCompany,
     EmailValidationRequired,
     InvalidLogin,
+    NoJwtTokenFound,
+    NoScTokenFound,
 )
 
 from custom_components.southern_company.coordinator import (
@@ -78,3 +80,16 @@ async def test_only_a_refused_login_asks_for_credentials_and_stops_polling(
     flows = hass.config_entries.flow.async_progress_by_handler("southern_company")
     assert [f["context"]["source"] for f in flows] == ([SOURCE_REAUTH] if asks else [])
     assert api.attempts == attempts
+
+
+@pytest.mark.parametrize("error_class", [NoJwtTokenFound, NoScTokenFound])
+async def test_session_tokens_stay_out_of_the_log(hass, caplog, error_class):
+    caplog.set_level("DEBUG")
+    coordinator = SouthernCompanyCoordinator(
+        hass, FailingApi(error_class("SouthernJwtCookie=sekrit"))
+    )
+
+    await coordinator.async_refresh()
+
+    assert error_class.__name__ in caplog.text
+    assert "sekrit" not in caplog.text
