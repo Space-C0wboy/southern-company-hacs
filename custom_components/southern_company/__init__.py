@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import time
 
+import aiohttp
 from southern_company_api.exceptions import (
     CantReachSouthernCompany,
     InvalidLogin,
@@ -66,7 +67,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
         try:
             await api.connect()
-        except CantReachSouthernCompany as err:
+        except (CantReachSouthernCompany, aiohttp.ClientError, TimeoutError) as err:
             raise ConfigEntryNotReady("Can not connect to Nicor Gas") from err
         except (NoScTokenFound, NoRequestTokenFound) as err:
             failures[entry.entry_id] = time.time()
@@ -86,7 +87,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         )
         try:
             await sca.authenticate()
-        except CantReachSouthernCompany as err:
+        except (CantReachSouthernCompany, aiohttp.ClientError, TimeoutError) as err:
             raise ConfigEntryNotReady(
                 "Can not connect to the southern company"
             ) from err

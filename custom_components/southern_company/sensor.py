@@ -420,6 +420,9 @@ async def async_setup_entry(
     southern_company_connection = southern_company_coordinator.api
     entities: list[SouthernCompanySensor] = []
     for account in await southern_company_connection.accounts:
+        # The coordinator skips these accounts, so they never get data.
+        if not account.service_point_number:
+            continue
         device = DeviceInfo(
             identifiers={(DOMAIN, account.number)},
             name=f"Account {account.number}",
@@ -462,11 +465,11 @@ class SouthernCompanySensor(
     @property
     def native_value(self) -> StateType:
         """Return the state."""
-        if self.coordinator.data is not None:
-            return self.entity_description.value_fn(
-                self.coordinator.data[self._account.number]
-            )
-        return None
+        # An account the portal has no monthly data for is missing from the data.
+        month_data = (self.coordinator.data or {}).get(self._account.number)
+        if month_data is None:
+            return None
+        return self.entity_description.value_fn(month_data)
 
 
 class NicorGasSensor(SensorEntity, CoordinatorEntity[NicorGasCoordinator]):
